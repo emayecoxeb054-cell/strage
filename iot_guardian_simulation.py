@@ -1,11 +1,11 @@
 #
-# Проект "IoT-Страж"
+# Проект "IoT-Страж" v0.4 (финальная рабочая версия)
 #
 # Это симулятор сети умного города.
 # Идея в том, чтобы наглядно показать, как легко можно все повесить,
-# если взломать кучу тупых IoT-девайсов и заставить их спамить сервер (DDoS-атака).
+# если взломать кучу IoT-девайсов и заставить их спамить сервер (DDoS-атака).
 # Но главная фича — это не сама атака, а наш фильтр "Страж".
-# Это простая, но хитрая хреновина, которая анализирует не ЧТО шлют девайсы,
+# Это простая, но хитрая защита, которая анализирует не ЧТО шлют девайсы,
 # а КАК они это делают, и на лету отрубает вредоносный трафик.
 #
 import pygame
@@ -65,6 +65,7 @@ def draw_text(screen, text, font, color, center_pos):
     text_rect = text_surf.get_rect(center=center_pos)
     screen.blit(text_surf, text_rect)
 
+# Используем dataclass для пакета, потому что это просто контейнер с данными. Удобно.
 @dataclass
 class Packet:
     x: float
@@ -74,6 +75,7 @@ class Packet:
     vy: float = 0.0
     radius: int = 3
     color: tuple = color_packet
+    is_checked_by_guardian: bool = False # <-- ИСПРАВЛЕНИЕ!
 
     def __post_init__(self):
         # Рассчитываем вектор движения сразу после создания объекта.
@@ -288,7 +290,8 @@ class Simulation:
             
             if self.reset_button.handle_event(event):
                 self.reset()
-
+    
+    # --- ИСПРАВЛЕННЫЙ БЛОК ЛОГИКИ ОБНОВЛЕНИЯ ПАКЕТОВ ---
     def update(self):
         current_time = time.time()
         
@@ -298,27 +301,42 @@ class Simulation:
             if new_packet:
                 self.packets.append(new_packet)
 
-        # 2. Двигаем все пакеты и проверяем их судьбу
+        # 2. Этап Фильтрации и Доставки
+        surviving_packets = []
         packets_to_server = []
-        packets_to_keep = []
-        for packet in self.packets:
-            packet.update()
-            
-            dist = math.hypot(packet.x - server_pos[0], packet.y - server_pos[1])
-            
-            if self.is_guardian_active and dist < guardian_radius:
-                if self.guardian.check_packet(packet, current_time):
-                    packets_to_keep.append(packet) # прошел проверку
-                else:
-                    self.stats['dropped'] += 1 # отброшен
-            elif packet.is_at_server():
-                packets_to_server.append(packet) # долетел
-            else:
-                packets_to_keep.append(packet) # еще в пути
 
-        self.packets = packets_to_keep
+        for packet in self.packets:
+            packet.update() # Двигаем абсолютно все пакеты
+
+            # Сначала проверяем, не долетел ли пакет до сервера
+            if packet.is_at_server():
+                packets_to_server.append(packet)
+                continue # Если долетел, дальнейшие проверки не нужны
+
+            # Если не долетел, проверяем его Стражем (если тот включен)
+            if self.is_guardian_active:
+                dist = math.hypot(packet.x - server_pos[0], packet.y - server_pos[1])
+                
+                # Если пакет уже проверен, просто оставляем его в покое
+                if packet.is_checked_by_guardian:
+                    surviving_packets.append(packet)
+                    continue
+
+                # Проверяем только пакеты внутри зоны, которые еще не были проверены
+                if dist < guardian_radius:
+                    if self.guardian.check_packet(packet, current_time):
+                        packet.is_checked_by_guardian = True # Ставим "пропуск"
+                        surviving_packets.append(packet)
+                    else:
+                        self.stats['dropped'] += 1 # Отбрасываем, в список не добавляем
+                else:
+                    surviving_packets.append(packet) # Еще не в зоне, оставляем
+            else:
+                surviving_packets.append(packet) # Страж выключен, все выживают
+
+        # 3. Обновляем основной список пакетов и регистрируем доставленные
+        self.packets = surviving_packets
         
-        # 3. Регистрируем долетевшие пакеты и обновляем состояние сервера
         for _ in packets_to_server:
             self.server.register_packet()
             self.stats['passed'] += 1
